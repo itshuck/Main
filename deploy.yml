@@ -1,0 +1,104 @@
+# Деплой калькулятора на zimaled.ru.
+#
+# РУЧНОЙ ЗАПУСК (решение владельца от 2026-09-08): запуск ТОЛЬКО кнопкой
+# Run workflow (Actions -> Deploy to zimaled.ru). Автотриггер по пушу выключен.
+#
+# Выбор цели при запуске (поле «target»):
+#   test — тестовая папка /lightcalc-test/ (по умолчанию). Файл .htaccess НЕ
+#          заливается: защита папки паролем и noindex, настроенные на сервере,
+#          не перезаписываются.
+#   prod — боевой калькулятор, папка www/zimaled.ru/lightcalc-app/ (с .htaccess).
+#
+# Что делает (ui898): сборка и выкладка одним нажатием.
+#   1) scripts/build_embed.py собирает пакет в dist/: очищает комментарии из
+#      всех JS, CSS и HTML (исходники в репозитории не меняются), ставит ?v=,
+#      генерирует embed-snippet.html для прода;
+#   2) на сервер уходит именно dist/ (а не сырой lightcalc-app/);
+#   3) файлы, которые ведутся вручную на сервере (DEPLOY_KEEP в build_embed.py:
+#      QR-картинка и support.json), в пакет не попадают и не затираются.
+#
+# Требуются секреты (Settings -> Secrets and variables -> Actions):
+#   FTP_SERVER, FTP_USERNAME, FTP_PASSWORD.
+#
+# Размещение: GitHub видит workflow только в .github/workflows/deploy.yml.
+# Этот файл — исходник; владелец копирует его туда (агентский токен не может
+# пушить .github/workflows/).
+#
+# Заливка идёт строго в подкаталог калькулятора; корень магазина не трогаем.
+
+name: Deploy to zimaled.ru
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: 'Куда выкладывать: test (тестовая папка) или prod (боевой сайт)'
+        required: true
+        default: 'test'
+        type: choice
+        options:
+          - test
+          - prod
+  # push:
+  #   branches: [main]          # автодеплой выключен решением владельца
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install build dependencies
+        run: pip install rjsmin
+
+      # Сборка пакета: минификация/очистка комментариев JS, CSS, HTML и inline-кода,
+      # проверка синтаксиса и рендера. Упадёт — выкладки не будет.
+      - name: Build production package (dist/)
+        run: python3 scripts/build_embed.py --src lightcalc-app --out dist
+
+      # ТЕСТ: .htaccess не заливаем (он закрыт паролем на сервере).
+      - name: Upload dist/ to test (без .htaccess)
+        if: inputs.target != 'prod'
+        uses: SamKirkland/FTP-Deploy-Action@v4.3.5
+        with:
+          server: ${{ secrets.FTP_SERVER }}
+          username: ${{ secrets.FTP_USERNAME }}
+          password: ${{ secrets.FTP_PASSWORD }}
+          local-dir: dist/
+          server-dir: /lightcalc-test/
+          exclude: |
+            .htaccess
+          # Новое имя файла состояния = полная загрузка всех файлов (ui908 → ui1202).
+          # Старое состояние могло пометить изменённые файлы как «без изменений», а сервер —
+          # потерять/откатить часть файлов, и выкладка тогда их не досылает: свежий editor.js
+          # + старый freeform-bom.js → SyntaxError "does not provide an export named" (image-222).
+          state-name: .ftp-deploy-sync-state-test-ui1202.json
+          log-level: verbose
+          # ВАЖНО: dangerously-clean НЕ включать — сотрёт рантайм-данные
+          # api/data/ на сервере (голоса, соль, каталог).
+
+      # ПРОД: полная выкладка, включая .htaccess калькулятора.
+      - name: Upload dist/ to prod
+        if: inputs.target == 'prod'
+        uses: SamKirkland/FTP-Deploy-Action@v4.3.5
+        with:
+          server: ${{ secrets.FTP_SERVER }}
+          username: ${{ secrets.FTP_USERNAME }}
+          password: ${{ secrets.FTP_PASSWORD }}
+          local-dir: dist/
+          server-dir: www/zimaled.ru/lightcalc-app/
+          # Новое имя файла состояния = полная загрузка (прод раньше жил с ui908-эпохи
+          # без смены имени): state-деплой доверяет состоянию, а не серверу — потерянный
+          # сервером файл выкладка не вернула бы никогда (инцидент image-222).
+          state-name: .ftp-deploy-sync-state-prod-ui1202.json
+          log-level: verbose
+          # ВАЖНО: dangerously-clean НЕ включать — сотрёт рантайм-данные
+          # api/data/ на сервере (голоса, соль, каталог).
