@@ -1,0 +1,46 @@
+# Эталон CI-гейта (шаблон). GitHub App в этой сессии не имеет права `workflows`,
+# поэтому файл нельзя запушить автоматически: заказчик копирует его в .github/workflows/tests.yml
+# вручную (GitHub UI → Add file) или выдаёт App право `workflows` — тогда агент запушит сам.
+# Проверено локально 2026-12-09: все 9 наборов зелёные.
+# Дешёвый страховочный прогон целевых наборов на каждый PR и пуш.
+# Полный прогон (ztest) остаётся локальной/ручной практикой — здесь только то,
+# что обязано быть зелёным всегда: версия, документы, сборка-аудит, ui1204.
+name: tests
+
+on:
+  pull_request:
+  push:
+  workflow_dispatch:
+
+jobs:
+  targeted:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: tests/package-lock.json
+
+      - name: Установить зависимости тестов
+        run: npm ci --no-audit --no-fund --prefix tests
+
+      - name: rjsmin (нужен тестам сборки-аудитa)
+        run: pip install --break-system-packages rjsmin || pip install rjsmin
+
+      - name: Целевые наборы
+        run: |
+          node --test \
+            tests/version-consistency.test.mjs \
+            tests/docs-consistency.test.mjs \
+            tests/bugfix-audit.test.mjs \
+            tests/ui1204-plan-parity.test.mjs \
+            tests/ui1167-sublevel-3d.test.mjs \
+            tests/ui1130-ribs.test.mjs \
+            tests/ui1202-radial-menu-views.test.mjs \
+            tests/ui1080-radial-menu.test.mjs \
+            tests/ui825-wall-radial-chat.test.mjs
